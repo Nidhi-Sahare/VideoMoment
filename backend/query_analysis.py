@@ -301,12 +301,17 @@ def extract_mention_target(query):
     patterns=[
         r"^(?:where|when)\s+(?:was|were|is|are)\s+(.+?)\s+mentioned\s*\??$",
         r"^(?:where|when)\s+does\s+(?:the\s+)?(?:narrator|speaker)\s+(?:say|mention)\s+(.+?)\s*\??$",
+        r"^(?:find|locate)\s+(?:(?:the\s+)?(?:moment|part)\s+)?(?:where\s+)?"
+        r"(?:the\s+)?(?:speaker|narrator|someone)\s+mention(?:s|ing)\s+"
+        r"(?:(?:the\s+name|a|an)\s+)?(.+?)(?:\s+aloud)?[?.!]*$",
         r"^(?:find|locate)\s+(?:where\s+)?(?:the\s+)?(?:word|phrase)\s+(.+?)\s+(?:is\s+)?(?:said|spoken|mentioned)\s*\??$",]
     for pattern in patterns:
         match=re.fullmatch(pattern,text,flags=re.IGNORECASE)
         if not match:
             continue
         target=match.group(1).strip(" \t\n\r\"'?.!")
+        if re.search(r"\b(?:while|then|after|before|during)\b", target, re.IGNORECASE):
+            continue
         if target:
             return target
     return None

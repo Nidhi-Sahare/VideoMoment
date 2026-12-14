@@ -30,6 +30,7 @@ class QueryIntentRouter:
         r"\b(?:point|time)\s+(?:in|of)\s+(?:the|this)\s+video\b",]
 
     ANSWER_PATTERNS=[
+        r"^(?:what|which)\b.*\?$",
         r"\bwhat\s+(?:does|did|do|is|are|was|were)\b",
         r"\bwhy\b",
         r"\bhow\b",

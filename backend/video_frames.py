@@ -203,6 +203,7 @@ def get_cached_frame_embeddings(video_path,sample_interval=0.5):
         except (OSError,ValueError,KeyError) as error:
             print("Unable to read SigLIP cache:",error)
 
+    require_cache(cache_path, "SigLIP")
     print("Computing SigLIP frame embeddings...",flush=True)
     timestamps,embeddings=extract_frame_embeddings(
         video_path,
@@ -287,3 +288,5 @@ def get_visual_results(video_path, query, sample_interval=0.5):
     )
 
     return results
+
+from cache_policy import require_cache

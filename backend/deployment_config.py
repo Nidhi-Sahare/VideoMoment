@@ -45,6 +45,8 @@ SESSION_EXPIRY_SECONDS = env_int(
 )
 
 PUBLIC_MAX_UPLOAD_MB = env_int(
+    # Leave room for multipart overhead under Cloudflare's
+    # 100 MB Free request-body limit.
     "PUBLIC_MAX_UPLOAD_MB", 250
 )
 
@@ -54,6 +56,10 @@ PUBLIC_MAX_VIDEO_SECONDS = env_int(
 
 PUBLIC_MAX_CONCURRENT_JOBS = env_int(
     "PUBLIC_MAX_CONCURRENT_JOBS", 1
+)
+
+PUBLIC_MAX_PROCESSING_SECONDS = env_int(
+    "PUBLIC_MAX_PROCESSING_SECONDS", 1800
 )
 
 PUBLIC_ACCESS_CODE = os.getenv(

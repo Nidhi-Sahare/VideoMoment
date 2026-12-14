@@ -1,213 +1,144 @@
-
 # VideoMoment
 
-**Find the exact moment in a video, just by describing it.**
+[**Open the live application**](https://nidhisahare-videomoment-cpu.hf.space/)
 
-VideoMoment is a multimodal video retrieval system that lets you search through videos using natural language.
+VideoMoment searches inside videos with natural language. A viewer can locate a spoken phrase, an object, an action, or on-screen text without scrubbing through an entire recording. Results include time ranges and previews. Questions about the video return an answer with evidence links when the retrieved material supports one.
 
-Instead of watching an entire video or manually searching through timestamps, you can describe what you're looking for and jump directly to the relevant moment.
-
-It combines computer vision, speech understanding, multimodal retrieval, and a lightweight local LLM to make video content easier to explore.
-
----
-
-## Demo
-
-![VideoMoment Demo](assets/demo.gif)
-
-*Upload a video or import one from YouTube, search using natural language, and jump directly to matching moments.*
-
----
-
-## Features
-
-- **Natural Language Search** — Describe a scene, action, object, or spoken moment to find it.
-- **Multimodal Retrieval** — Search using visual content, speech, detected objects, and text visible in video frames.
-- **Timestamped Results** — Retrieve ranked video moments with start and end timestamps.
-- **Video Uploads and YouTube Imports** — Process locally uploaded MP4 files or import videos through YouTube URLs.
-- **Contextual Question Answering** — Ask questions about video content using a lightweight local LLM through Ollama.
-- **Interactive Playback** — Click a retrieved moment to jump directly to its timestamp.
-
----
-
-## How It Works
-
-VideoMoment processes each video through multiple models, with each model contributing a different type of information.
-
-| Component | Technology | Purpose |
-|---|---|---|
-| Visual Understanding | SigLIP | Match natural-language queries with video frames |
-| Speech Recognition | Whisper | Convert spoken audio into timestamped transcripts |
-| Semantic Embeddings | MiniLM | Represent and search spoken content |
-| Object Detection | YOLO11 | Detect objects appearing in video frames |
-| Optical Character Recognition | EasyOCR | Extract visible text from video frames |
-| Local LLM | Ollama | Generate contextual answers using retrieved video information |
-| Backend | FastAPI | Handle video processing, indexing, retrieval, and API requests |
-| Database | PostgreSQL | Store video metadata and application data |
-
-### Video Indexing
-
-When a video is uploaded or imported, VideoMoment extracts information from its visual and audio content.
-
-- SigLIP generates visual embeddings from sampled video frames.
-- Whisper transcribes spoken audio.
-- MiniLM generates semantic embeddings from transcript segments.
-- YOLO11 detects objects in video frames.
-- EasyOCR extracts text visible in frames.
-
-The extracted information is cached and reused during retrieval, avoiding repeated full-video processing for every search.
-
-### Moment Retrieval
-
-When a user enters a natural-language query, VideoMoment searches across the available modalities.
-
-The retrieval pipeline combines evidence from visual, audio, object, and OCR information, ranks relevant candidates, and returns timestamped video moments.
-
-### Contextual Question Answering
-
-VideoMoment integrates a lightweight local LLM through Ollama.
-
-The LLM uses retrieved video context to generate natural-language answers while the multimodal retrieval system remains responsible for identifying relevant video evidence.
-
----
+Try one of the three indexed demos or upload an MP4 or WebM. Search for “a laptop showing woodland footage” in the citizen-science demo, or ask the Artemis II demo “What launch window does NASA announce?” Selecting a result or a citation jumps directly to that part of the video.
 
 ## Architecture
 
-```text
-                 VIDEO INPUT
-                      |
-             +--------+--------+
-             |                 |
-         MP4 Upload       YouTube URL
-             |                 |
-             +--------+--------+
-                      |
-                      v
-                VIDEO INDEXING
-                      |
-       +--------------+--------------+
-       |              |              |
-       v              v              v
-     SigLIP         Whisper         YOLO11
-       |              |              |
-     Visual          MiniLM        Objects
-   Embeddings          |              |
-       |           Transcript       EasyOCR
-       |           Embeddings         |
-       |              |          Visible Text
-       |              |              |
-       +--------------+--------------+
-                      |
-                      v
-               CACHED FEATURES
-                      |
-                      v
-              MULTIMODAL SEARCH
-                      ^
-                      |
-              Natural Language Query
-                      |
-                      v
-             Retrieval + Ranking
-                      |
-             +--------+--------+
-             |                 |
-             v                 v
-       Matching Moments     Ollama LLM
-             |                 |
-             v                 v
-       Video Timestamps   Contextual Answers
+```mermaid
+flowchart LR
+    Browser["Browser<br/>Upload, search, and timestamp playback"]
+    Website["Website Space<br/>FastAPI and JavaScript"]
+    Worker["ZeroGPU worker<br/>Gradio and PyTorch"]
+    Models["SigLIP, Whisper, MiniLM,<br/>YOLO11n, and EasyOCR"]
+    Artifacts["Space files<br/>Validated indexes, video, and JPEGs"]
+    Database[("Neon PostgreSQL<br/>Sessions, videos, and job metadata")]
+    Answer["Groq<br/>Evidence-bound Q&A"]
+
+    Browser -->|"Video and queries"| Website
+    Website -->|"Authenticated indexing job"| Worker
+    Worker --> Models
+    Models -->|"Portable index archive"| Website
+    Website <-->|"Import and retrieve"| Artifacts
+    Website <-->|"Ownership and job state"| Database
+    Website <-->|"Selected evidence and answer"| Answer
+    Website -->|"Moments, JPEGs, and HTTP byte ranges"| Browser
 ```
 
----
+The [website Space](https://huggingface.co/spaces/nidhisahare/VideoMoment-CPU) serves the UI, API, and CPU retrieval. The [worker Space](https://huggingface.co/spaces/nidhisahare/VideoMoment) runs indexing on ZeroGPU. Hugging Face hosts both apps, Neon stores metadata, and Groq answers questions from retrieved evidence. The verified deployment used no paid hosting and needs no local server.
 
-## Project Structure
+## Indexing and retrieval
+
+### Index once on the GPU
+
+The website validates the upload, records ownership, and submits the file to the worker with a server-side credential. The worker builds four timestamped sources of evidence.
+
+| Evidence | Model and role |
+| --- | --- |
+| Visual content | **SigLIP base patch16 224** produces embeddings for sampled video frames and encodes text queries into the same visual-language space. |
+| Spoken content | **Whisper base** transcribes the soundtrack into segments. **all-MiniLM-L6-v2** embeds those segments for semantic matching against the query. |
+| Objects | **YOLO11n** records detected classes and confidence scores at sampled timestamps. |
+| On-screen text | **EasyOCR** records recognized text and confidence at sampled timestamps. |
+
+The worker exports a portable index ZIP. The website checks the manifest, file checksums, the source-video hash, archive entries, and size before importing features. The three public demos use prebuilt indexes. Search reuses stored video features while encoding the incoming query on the website.
+
+### Rank and localize on the CPU
+
+Query analysis estimates which modalities are likely to help. Reliability-aware fusion adjusts those weights using each modality’s score separation, dispersion, and evidence count. Nearby matches are grouped, then temporal localization uses shot boundaries, visual peaks, transcript intervals, and OCR evidence to refine the result windows. Overlapping intervals are deduplicated. Explicit spoken-phrase searches can return an empty result when the retrieved transcript contains no matching phrase.
+
+### Answer from video evidence
+
+The query router distinguishes timestamp search from factual questions and combined requests. Groq receives a bounded set of retrieved transcript and OCR evidence. The website validates the citations against that evidence and keeps their timestamps within the video’s duration. If it cannot validate support, it reports insufficient evidence. If the provider is unavailable, the matched moments remain available.
+
+### Deliver media efficiently
+
+The demo gallery preloads three small JPEGs. Timeline previews come from frames extracted every two seconds and served at 240 pixels wide. Uploaded videos get thumbnails after indexing. Demo MP4s put playback metadata at the beginning of the file, and the server supports HTTP byte ranges for playback and seeking. Private media uses a video-bound playback ticket whose expiry cannot extend beyond the visitor session.
+
+## Technology stack
+
+- **Application** — Python 3.12, FastAPI, Gradio, vanilla JavaScript, HTML, and CSS.
+- **ML and media** — PyTorch, Transformers, Sentence Transformers, Whisper, Ultralytics YOLO, EasyOCR, OpenCV, FFmpeg, and FFprobe.
+- **Cloud and data** — Hugging Face Spaces and ZeroGPU, PostgreSQL on Neon through SQLAlchemy and Psycopg, and Groq for hosted Q&A. Local Q&A can use Ollama.
+
+## Verified production results
+
+The measurements below come from live tests on 14 December 2026. Browser timings were single runs. The late reload could reuse cached JPEGs, and the search timings reflect a small concurrent sample.
+
+| Check | Observed result |
+| --- | --- |
+| Demo thumbnail rendering | First image **14.56 s → 8.72 s** in the initial before-and-after runs. All three images appeared by **10.21 s** after the first media release and **1.27 s** on a later reload that could reuse cached JPEGs. |
+| Search latency with two concurrent clients | **20/20** successful calls. Public HTTP median **4.05 s**, P95 **26.92 s**. Server-reported retrieval median **0.257 s**, P95 **0.309 s**. |
+| Short synthetic MP4 and WebM uploads | Both completed upload, ZeroGPU indexing, archive import, private JPEG delivery, search, grounded Q&A, and range playback. Worker-reported GPU computation was **6.47 s** for the 12-second MP4 and **6.06 s** for the 8-second WebM. |
+| Upload size boundary | Exactly **250 MiB** `(262,144,000 bytes)` returned **HTTP 201**. One byte more returned **HTTP 413**. |
+| GPU quota rejection | A live ZeroGPU refusal produced a retry-after-reset message. The gallery stayed available, and the owner’s original upload still returned **HTTP 206**. |
+| Playback and seeking | All three demos returned **HTTP 206 Partial Content**. A grounded evidence button started playback at **66.0 s**, observed **1.17 s** after the click. |
+| Restart cleanup | After an explicit Space restart, the normal startup scheduler removed a backdated synthetic visitor and video record plus representative upload, thumbnail, archive, index, and metadata files. It preserved fresh control records and all three demos. |
+
+In a six-query positive comparison across speech, OCR, and a combined query, the updated release achieved **6/6 Recall@1**, **1.00 MRR**, and **0.716 mean best temporal IoU** at five results. Relevance used an IoU threshold of 0.30. Two absent spoken-mention cases went from returning matches to returning none. Those two cases informed the query rule. The small evaluation does not establish general retrieval accuracy.
+
+## Security and data lifecycle
+
+- Visitor tokens are hashed in PostgreSQL. Upload ownership gates metadata, search, Q&A, thumbnails, and ticket issuance. Cross-visitor requests were denied in live tests.
+- Private playback and JPEG access require owner authorization or a valid media ticket. The worker requires a shared secret on the server-to-server request. Worker configuration returned HTTP 401 without authentication.
+- The public deployment uses a **two-hour** visitor and upload retention window and limits expensive indexing to **one active job**. The cleanup scheduler runs at startup and periodically, skipping active jobs, locked media, and demo assets. The worker separately expires temporary exports and cache files.
+- Private media files live on ephemeral Space storage. A Space replacement can discard uploaded media even when its metadata survives in PostgreSQL.
+
+## Repository layout
 
 ```text
-VideoMomentRetrevial/
-|
-|-- backend/
-|   |-- main.py
-|   |-- multimodal_retrieval.py
-|   |-- temporal_localization.py
-|   |-- video_frames.py
-|   |-- ...
-|
-|-- frontend/
-|   |-- index.html
-|   |-- style.css
-|   |-- script.js
-|
-|-- assets/
-|   |-- demo.gif
-|
-|-- README.md
+app.py                  Website Space launcher and FastAPI startup integration
+backend/                Website API, retrieval, authorization, and cleanup
+frontend/               Public interface, styles, and browser playback
+worker/app.py           ZeroGPU entry point and worker authentication
+worker/backend/         Worker-side feature extraction
+worker/gpu_export.py    Portable index archive writer
+worker/README.md        Worker Space settings
+deploy/website/         Website Space settings
+.env.example            Local and deployment configuration template
 ```
 
----
+## Run locally
 
-## Running Locally
-
-### 1. Clone the repository
+Use Python 3.12, PostgreSQL, and FFmpeg with `ffprobe` on your `PATH`. Create an empty PostgreSQL database first. The setup below demonstrates the API with your own video files.
 
 ```bash
-git clone <your-repository-url>
-cd VideoMomentRetrevial
-```
-
-### 2. Create a Python virtual environment
-
-```powershell
+git clone https://github.com/Nidhi-Sahare/VideoMoment.git
+cd VideoMoment
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
+source .venv/bin/activate                 # PowerShell uses .\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+cp .env.example .env                      # PowerShell uses Copy-Item .env.example .env
 ```
 
-Install the project dependencies from the requirements file.
+Set `DATABASE_URL` in `.env` to your local PostgreSQL connection URL with the `postgresql+psycopg` driver. Place the official Ultralytics `yolo11n.pt` weights at the repository root for local indexing. The other model files are acquired when used. For local Q&A, run Ollama with `llama3.2:3b`, or set `LLM_PROVIDER=groq` and supply your own `GROQ_API_KEY`. Search works independently of the answer provider.
 
-### 3. Configure PostgreSQL
-
-Create a PostgreSQL database and configure the backend database connection.
-
-### 4. Configure Ollama
-
-Install [Ollama](https://ollama.com/) and pull the lightweight model configured for the project.
-
-Ensure Ollama is running to use contextual question answering.
-
-### 5. Start the backend
-
-```powershell
-cd backend
-python -m uvicorn main:app --host 127.0.0.1 --port 8000 --reload
+```bash
+python backend/models.py
+python -m uvicorn main:app --app-dir backend --env-file .env --host 127.0.0.1 --port 8000
 ```
 
-API documentation:
+Open [the local app](http://127.0.0.1:8000/) or [the API reference](http://127.0.0.1:8000/docs). Local mode can compute indexes on the available hardware and may be slow on a CPU. The GitHub checkout ships without the live demo videos, thumbnails, or precomputed indexes. Those assets, and their sample records, are configured separately in production.
 
-http://127.0.0.1:8000/docs
-
-### 6. Start the frontend
-
-Open a separate terminal:
-
-```powershell
-cd frontend
-python -m http.server 5500
+```bash
+python -m unittest discover -s backend -p test_video_lifecycle.py
+python backend/query_router.py
+python backend/temporal_localization.py --self-test
+node --check frontend/script.js
 ```
 
-Open http://127.0.0.1:5500 in your browser.
+## Cloud deployment
 
-You can now upload a video, import a YouTube URL, and search for relevant moments.
+- **Website Space** — Deploy `app.py`, `backend/`, `frontend/`, and `requirements.txt` at the Space root. Use the Space metadata in `deploy/website/README.md` as its `README.md`. Preserve the existing demo media, sample records, thumbnail archives, and index assets. Configure `VIDEOMOMENT_GPU_SPACE`, `LLM_PROVIDER=groq`, and the desired anonymous-processing setting. Keep `DATABASE_URL`, `GROQ_API_KEY`, and `WORKER_API_KEY` in Space secrets.
+- **Worker Space** — Deploy the contents of `worker/` at the root of a Gradio ZeroGPU Space. Supply the corresponding YOLO11n weights and FFmpeg/FFprobe on the worker. Set the same `WORKER_API_KEY` in the worker’s Space secrets. The website also requires FFmpeg/FFprobe for validation and thumbnails.
 
----
+Verified code references on Hugging Face are [website `84a15f6`](https://huggingface.co/spaces/nidhisahare/VideoMoment-CPU/tree/84a15f63e74fe3e09696659345f93a3d4277b61a) and [worker `f6b717c`](https://huggingface.co/spaces/nidhisahare/VideoMoment/tree/f6b717cd7d6e0d889eec1410d5c92c92307ca27c). The source mirror excludes runtime media, generated assets, model weights, and unused duplicate worker code.
 
-## Current Status
+## Known limitations
 
-VideoMoment is under active development.
-
-The project includes multimodal video indexing and retrieval, a FastAPI backend, PostgreSQL integration, a web interface, and local LLM support through Ollama.
-
-Current work focuses on improving retrieval quality, processing performance, and the overall video search experience.
-
----
-
-*Finding a moment in a video should be as simple as describing it.*
+- ZeroGPU queues, cold starts, and free usage quotas affect indexing. A clip within the five-minute upload limit can still request more GPU time than is currently available.
+- Public YouTube import is unavailable. Upload an MP4 or WebM you own or have permission to use.
+- Video encoding, speech quality, small text, and ambiguous descriptions affect evidence quality. Answers depend on the transcript and OCR retrieved for the question.
+- Quotas, playback tickets, and active job coordination are process-local. The deployed website uses a single process.

@@ -72,6 +72,7 @@ def load_or_compute(cache_path,compute_fn):
         raise FileNotFoundError(
             "Cache is missing. Computation is disabled "
             "in public demo mode.")
+    require_cache(cache_path, "Object or OCR")
     print(f"[CACHE] Computing: {cache_path.name}",flush=True)
     started=time.perf_counter()
     results=make_json_serializable(compute_fn())
@@ -402,3 +403,5 @@ if __name__=="__main__":
     result=index_video(video_path)
     print("\n--- INDEXING SUMMARY ---")
     print(json.dumps(result,indent=2))
+
+from cache_policy import require_cache

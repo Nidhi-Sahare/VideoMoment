@@ -8,7 +8,7 @@
 
 const API_BASE = (
   window.VIDEOMOMENT_API_BASE ||
-  "http://127.0.0.1:8001"
+  window.location.origin
 ).replace(/\/+$/, "");
 
 const $ = (id) => document.getElementById(id);
@@ -35,6 +35,7 @@ const UI = {
 
   answerPanel: $("askVideoAnswer"),
   answerText: $("askVideoAnswerText"),
+  citations: $("answerCitations"),
 
   player: $("videoPlayer"),
   playerEmpty: $("playerEmptyState"),
@@ -51,6 +52,7 @@ const state = {
   currentVideoId: null,
   currentVideoName: null,
   currentVideoUrl: null,
+  refreshedPlayback: false,
 
   samples: [],
   results: [],
@@ -231,12 +233,19 @@ async function initializeVisitorSession() {
   }
 }
 
+
 async function apiRequest(path, options = {}) {
-  if (path !== "/visitors/session") {
+  if (!options.public && path !== "/visitors/session") {
     await initializeVisitorSession();
   }
 
   const headers = new Headers(options.headers || {});
+
+  const accessCode = sessionStorage.getItem("videomoment_access_code");
+
+  if (accessCode) {
+    headers.set("X-Access-Code", accessCode);
+  }
 
   if (state.visitorToken) {
     headers.set(
@@ -340,6 +349,7 @@ async function getPlaybackUrl(videoId) {
    ========================================================= */
 
 function clearAnswer() {
+  UI.citations?.replaceChildren();
   if (UI.answerPanel) {
     UI.answerPanel.hidden = true;
   }
@@ -407,10 +417,13 @@ async function selectVideo(video) {
   );
 
   state.currentVideoUrl = null;
+  state.refreshedPlayback = false;
 
   if (UI.player) {
     UI.player.pause();
     UI.player.removeAttribute("src");
+    const poster = state.samples.find((sample) => sample.video_id === String(id))?.thumbnail_url;
+    UI.player.poster = poster ? resolveMediaUrl(poster) : "";
     UI.player.load();
   }
 
@@ -523,8 +536,29 @@ function initializePlayerEvents() {
     }
   });
 
-  UI.player.addEventListener("error", () => {
-    if (!state.currentVideoId) return;
+  UI.player.addEventListener("error", async () => {
+    if (!state.currentVideoId || !state.currentVideoUrl) return;
+
+    if (state.currentVideoUrl.includes("?ticket=") && !state.refreshedPlayback) {
+      state.refreshedPlayback = true;
+      const selectionVersion = state.selectionVersion;
+      const position = UI.player.currentTime;
+      try {
+        const url = await getPlaybackUrl(state.currentVideoId);
+        if (selectionVersion !== state.selectionVersion) return;
+        state.currentVideoUrl = url;
+        UI.player.addEventListener("loadedmetadata", () => {
+          if (selectionVersion === state.selectionVersion && Number.isFinite(position)) {
+            UI.player.currentTime = Math.min(UI.player.duration, position);
+          }
+        }, { once: true });
+        UI.player.src = url;
+        UI.player.load();
+        return;
+      } catch {
+        if (selectionVersion !== state.selectionVersion) return;
+      }
+    }
 
     if (UI.playerState) {
       UI.playerState.textContent = "UNAVAILABLE";
@@ -532,7 +566,7 @@ function initializePlayerEvents() {
 
     setMessage(
       UI.sourceStatus,
-      "The video could not be played. Check the backend stream endpoint.",
+      "The video could not be played. Select it again to retry.",
       true
     );
   });
@@ -617,34 +651,7 @@ function renderSamples(samples) {
       "sample-thumbnail"
     );
 
-    if (thumbnail) {
-      const img = document.createElement("img");
-
-      img.src = resolveMediaUrl(thumbnail);
-      img.alt = "";
-      img.loading = "lazy";
-
-      imageBox.appendChild(img);
-    } else {
-      // Stream URLs require playback tickets in public mode.
-      // Obtain a ticket before attempting thumbnail generation.
-      getPlaybackUrl(String(id))
-        .then((url) => {
-          if (imageBox.isConnected) {
-            generateMomentThumbnail(
-              url,
-              6,
-              imageBox
-            );
-          }
-        })
-        .catch((error) => {
-          console.warn(
-            "Sample thumbnail unavailable:",
-            error
-          );
-        });
-    }
+    if (thumbnail) appendThumbnail(imageBox, resolveMediaUrl(thumbnail));
 
     const details = createElement(
       "span",
@@ -690,7 +697,10 @@ async function loadSampleVideos() {
   );
 
   try {
-    const payload = await apiRequest("/videos/samples");
+    const catalog = $("sampleLibraryData");
+    const payload = catalog
+      ? JSON.parse(catalog.textContent)
+      : await apiRequest("/videos/samples", { public: true });
 
     state.samples = normalizeSamples(payload);
 
@@ -721,7 +731,7 @@ async function loadSampleVideos() {
 
     setMessage(
       UI.sourceStatus,
-      "Cannot connect to the sample library. Ensure FastAPI is running.",
+      "The sample library is temporarily unavailable. Refresh to try again.",
       true
     );
 
@@ -747,14 +757,12 @@ function initializeUploadEvents() {
 
     if (!file) return;
 
-    const validType =
-      file.type === "video/mp4" ||
-      file.name.toLowerCase().endsWith(".mp4");
+    const validType = /\.(?:mp4|webm)$/i.test(file.name);
 
     if (!validType) {
       setMessage(
         UI.sourceStatus,
-        "Please select an MP4 video.",
+        "Please select an MP4 or WebM video.",
         true
       );
 
@@ -835,7 +843,7 @@ async function uploadVideo(file) {
     setLoading(
       UI.uploadButton,
       false,
-      "Upload MP4"
+      "Upload Video"
     );
   }
 }
@@ -916,7 +924,7 @@ async function pollIndexStatus(videoId) {
       return;
     }
 
-    if (["failed", "error"].includes(status)) {
+    if (["failed", "error", "interrupted"].includes(status)) {
       setMessage(
         UI.sourceStatus,
         getValue(
@@ -926,6 +934,19 @@ async function pollIndexStatus(videoId) {
         ),
         true
       );
+      if (state.currentVideoId === videoId && UI.sourceStatus) {
+        const retry = createElement("button", "example-query", "Retry indexing");
+        retry.type = "button";
+        retry.addEventListener("click", async () => {
+          retry.disabled = true;
+          try {
+            await startIndexing(videoId);
+          } catch (error) {
+            setMessage(UI.sourceStatus, error.message, true);
+          }
+        }, { once: true });
+        UI.sourceStatus.append(" ", retry);
+      }
       return;
     }
 
@@ -960,21 +981,29 @@ async function pollIndexStatus(videoId) {
    ========================================================= */
 
 function initializeYoutubeEvents() {
-  if (UI.youtubeNotice) {
-    UI.youtubeNotice.textContent =
-      "Paste a public YouTube video URL to import it.";
-  }
+  const importRow = UI.youtubeWrapper?.querySelector(".youtube-input-row");
+  const urlLabel = UI.youtubeWrapper?.querySelector("label");
+  const unavailable = "YouTube import is unavailable here. Upload an MP4 or WebM you own or have permission to use.";
 
-  if (UI.youtubeButton && UI.youtubeWrapper) {
-    UI.youtubeButton.addEventListener("click", () => {
-      UI.youtubeWrapper.hidden =
-        !UI.youtubeWrapper.hidden;
-
-      if (!UI.youtubeWrapper.hidden) {
-        UI.youtubeInput?.focus();
-      }
-    });
-  }
+  UI.youtubeButton?.addEventListener("click", async () => {
+    UI.youtubeWrapper.hidden = !UI.youtubeWrapper.hidden;
+    if (UI.youtubeWrapper.hidden) return;
+    importRow?.setAttribute("hidden", "");
+    urlLabel?.setAttribute("hidden", "");
+    if (importRow) importRow.style.display = "none";
+    if (UI.youtubeNotice) UI.youtubeNotice.textContent = unavailable;
+    try {
+      const config = await apiRequest("/runtime-config", { public: true });
+      if (!config.youtube_import_enabled || UI.youtubeWrapper.hidden) return;
+      importRow?.removeAttribute("hidden");
+      urlLabel?.removeAttribute("hidden");
+      if (importRow) importRow.style.removeProperty("display");
+      if (UI.youtubeNotice) UI.youtubeNotice.textContent = "Paste an authorized YouTube video URL.";
+      UI.youtubeInput?.focus();
+    } catch {
+      // Keep the upload alternative available during outages.
+    }
+  });
 
   async function importYoutubeVideo() {
     if (state.isUploading) return;
@@ -1380,8 +1409,6 @@ async function searchMoments(query) {
       return;
     }
 
-    console.info("Video query response:", payload);
-
     const results = normalizeResults(payload);
 
     state.results = results;
@@ -1405,12 +1432,18 @@ async function searchMoments(query) {
     const intent = payload?.intent || "moment_search";
 
     if (answer) {
-      setMessage(
-        UI.searchStatus,
-        results.length
-          ? `Answer generated with ${results.length} supporting video moment${results.length === 1 ? "" : "s"}.`
-          : "Video answer generated."
-      );
+      const citations = payload.llm_grounded && Array.isArray(payload.citations) ? payload.citations : [];
+      for (const citation of citations) {
+        if (!Number.isFinite(citation.start)) continue;
+        const button = createElement("button", "example-query", citation.timestamp || formatTime(citation.start));
+        button.type = "button";
+        button.setAttribute("aria-label", `Play supporting evidence at ${formatTime(citation.start)}`);
+        button.addEventListener("click", () => seekVideo(citation.start));
+        UI.citations?.append(button, " ");
+      }
+      setMessage(UI.searchStatus, citations.length
+        ? `${citations.length} verified timestamp${citations.length === 1 ? "" : "s"}.`
+        : "");
     } else if (intent === "moment_search") {
       setMessage(
         UI.searchStatus,
@@ -1457,97 +1490,22 @@ async function searchMoments(query) {
    11. VIDEO THUMBNAIL GENERATION
    ========================================================= */
 
-async function generateMomentThumbnail(
-  videoUrl,
-  timestamp,
-  thumbnailBox
-) {
-  if (!videoUrl || !thumbnailBox) return;
 
-  const video = document.createElement("video");
+function appendThumbnail(box, src) {
+  const image = document.createElement("img");
+  image.alt = "";
+  image.decoding = "async";
+  image.addEventListener("error", () => image.remove(), { once: true });
+  image.src = src;
+  box.appendChild(image);
+}
 
-  video.preload = "auto";
-  video.muted = true;
-  video.playsInline = true;
-  video.crossOrigin = "anonymous";
-  video.src = videoUrl;
-
-  try {
-    await new Promise((resolve, reject) => {
-      video.addEventListener(
-        "loadedmetadata",
-        resolve,
-        { once: true }
-      );
-
-      video.addEventListener(
-        "error",
-        reject,
-        { once: true }
-      );
-
-      video.load();
-    });
-
-    const safeTimestamp = Math.max(
-      0,
-      Math.min(
-        timestamp,
-        Math.max(0, video.duration - 0.1)
-      )
-    );
-
-    await new Promise((resolve, reject) => {
-      video.addEventListener(
-        "seeked",
-        resolve,
-        { once: true }
-      );
-
-      video.addEventListener(
-        "error",
-        reject,
-        { once: true }
-      );
-
-      video.currentTime = safeTimestamp;
-    });
-
-    const canvas = document.createElement("canvas");
-
-    canvas.width = 240;
-    canvas.height = 135;
-
-    const context = canvas.getContext("2d");
-
-    if (!context) return;
-
-    context.drawImage(
-      video,
-      0,
-      0,
-      canvas.width,
-      canvas.height
-    );
-
-    const image = document.createElement("img");
-
-    image.src = canvas.toDataURL("image/jpeg", 0.8);
-    image.alt = "";
-    image.loading = "lazy";
-
-    thumbnailBox.replaceChildren(image);
-
-  } catch (error) {
-    console.warn(
-      "Could not generate video thumbnail:",
-      error
-    );
-
-  } finally {
-    video.removeAttribute("src");
-    video.load();
-  }
+function momentThumbnailUrl(timestamp) {
+  if (!state.currentVideoUrl || !Number.isFinite(timestamp)) return null;
+  const url = new URL(state.currentVideoUrl);
+  const seconds = Math.floor(Math.max(0, Math.min(3600, timestamp)) / 2) * 2;
+  url.pathname = url.pathname.replace(/\/stream$/, `/thumbnails/v1/${seconds}.jpg`);
+  return url.toString();
 }
 
 /* =========================================================
@@ -1603,28 +1561,8 @@ function renderResults(results) {
       "result-thumbnail"
     );
 
-    const thumbnail = getValue(
-      moment,
-      ["thumbnail_url", "thumbnail", "frame_url"],
-      null
-    );
-
-    if (thumbnail) {
-      const image = document.createElement("img");
-
-      image.src = resolveMediaUrl(thumbnail);
-      image.alt = "";
-      image.loading = "lazy";
-
-      thumbnailBox.appendChild(image);
-
-    } else if (state.currentVideoUrl) {
-      generateMomentThumbnail(
-        state.currentVideoUrl,
-        start,
-        thumbnailBox
-      );
-    }
+    const thumbnail = momentThumbnailUrl(start);
+    if (thumbnail) appendThumbnail(thumbnailBox, thumbnail);
 
     const details = createElement(
       "span",
@@ -1678,8 +1616,6 @@ function playMoment(index) {
     return;
   }
 
-  const start = getMomentStart(moment);
-
   state.activeResult = index;
 
   UI.resultsList
@@ -1688,8 +1624,16 @@ function playMoment(index) {
       card.classList.toggle("active", i === index);
     });
 
+  seekVideo(getMomentStart(moment));
+}
+
+function seekVideo(start) {
+  if (!UI.player || !Number.isFinite(start)) return;
+  const selectionVersion = state.selectionVersion;
+  const seekVersion = state.seekVersion = (state.seekVersion || 0) + 1;
   const seek = () => {
-    UI.player.currentTime = Math.max(0, start);
+    if (selectionVersion !== state.selectionVersion || seekVersion !== state.seekVersion) return;
+    UI.player.currentTime = Math.min(UI.player.duration || Infinity, Math.max(0, start));
 
     UI.player.play().catch((error) => {
       console.warn(
@@ -2227,28 +2171,7 @@ async function initializeDashboard() {
 
   initializeMomentBanner();
 
-  try {
-    await initializeVisitorSession();
-  } catch (error) {
-    console.error(
-      "Visitor session initialization failed:",
-      error
-    );
-
-    setMessage(
-      UI.sourceStatus,
-      error.message,
-      true
-    );
-
-    return;
-  }
-
   await loadSampleVideos();
-
-  console.info(
-    "VideoMoment dashboard initialized."
-  );
 }
 
 document.addEventListener(

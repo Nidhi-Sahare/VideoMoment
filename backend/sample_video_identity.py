@@ -1,24 +1,18 @@
 from pathlib import Path
-from sqlalchemy import select
-from database import SessionLocal
-from models import Video
 from deployment_config import SAMPLE_VIDEO_IDS
 
-def get_sample_video_id(video_path:str|Path)->str:
-    requested_path=Path(video_path).resolve()
+ROOT = Path(__file__).resolve().parent.parent
 
-    if not requested_path.is_file():
-        raise FileNotFoundError(f"Video not found: {requested_path}")
+def get_sample_video_id(video_path):
+    requested = Path(video_path).resolve()
 
-    with SessionLocal() as db:
-        videos=db.execute(
-            select(Video).where(Video.id.in_(SAMPLE_VIDEO_IDS))
-        ).scalars().all()
+    if not requested.is_file():
+        raise FileNotFoundError(requested)
 
-        for video in videos:
-            registered_path=Path(video.file_path).resolve()
-            if registered_path==requested_path:
-                return video.id
+    for video_id in SAMPLE_VIDEO_IDS:
+        expected = (ROOT / "uploads" / f"{video_id}.mp4").resolve()
 
-    raise PermissionError(
-        "This video is not registered as a sample video.")
+        if requested == expected:
+            return video_id
+
+    raise PermissionError("Not a registered sample video.")

@@ -148,6 +148,7 @@ def get_current_visitor_id(request: Request) -> str:
 def require_video_access(
     video_id: str,
     request: Request,
+    visitor: VisitorSession | None = None,
 ) -> Video:
     """
     Authorize access to a video.
@@ -174,7 +175,7 @@ def require_video_access(
         if video_id in SAMPLE_VIDEO_IDS:
             return video
 
-        visitor_id = get_current_visitor_id(request)
+        visitor_id = visitor.id if visitor is not None else get_current_visitor_id(request)
 
         if video.visitor_id != visitor_id:
             raise HTTPException(

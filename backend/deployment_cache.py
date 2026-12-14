@@ -25,6 +25,17 @@ ALLOWED_CACHE_NAMES = frozenset({
 })
 
 
+
+def deployment_cache_enabled():
+    import os
+    return (
+        IS_DEMO or IS_PUBLIC
+        or os.environ.get(
+            "VIDEOMOMENT_INDEXING_PROVIDER"
+        ) == "cloud"
+    )
+
+
 def use_deployment_cache(video_path) -> bool:
     """
     Use exported caches for registered sample videos in
@@ -33,7 +44,7 @@ def use_deployment_cache(video_path) -> bool:
     Visitor uploads continue through the ordinary cache
     and indexing pipeline.
     """
-    if not (IS_DEMO or IS_PUBLIC):
+    if not deployment_cache_enabled():
         return False
 
     try:
@@ -60,7 +71,7 @@ def get_deployment_cache_dir(video_id: str) -> Path:
 
 
 def get_deployment_manifest(video_id: str) -> dict | None:
-    if not (IS_DEMO or IS_PUBLIC):
+    if not deployment_cache_enabled():
         return None
 
     manifest_path = (
@@ -109,9 +120,12 @@ def resolve_deployment_cache(
     video_id: str,
     cache_name: str,
 ) -> Path:
-    if not (IS_DEMO or IS_PUBLIC):
+    if video_id not in SAMPLE_VIDEO_IDS:
+        raise PermissionError("Not a registered sample video.")
+
+    if not deployment_cache_enabled():
         raise RuntimeError(
-            "Deployment caches require demo or public mode."
+            "Deployment caches require an enabled deployment mode."
         )
 
     if cache_name not in ALLOWED_CACHE_NAMES:

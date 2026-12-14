@@ -18,13 +18,15 @@ Requires one API worker and shared lifecycle locks.
 import json
 import logging
 import re
+import shutil
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from sqlalchemy import select
 
 from database import SessionLocal
-from models import Video
+from models import Video, VisitorSession
 from deployment_config import (
     IS_PUBLIC,
     SAMPLE_VIDEO_IDS,
@@ -34,6 +36,7 @@ from video_lifecycle import (
     try_acquire_video_lock,
     release_video_lock,
 )
+from thumbnails import PRIVATE_ROOT
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +47,13 @@ CACHE_DIR = (PROJECT_ROOT / "video_cache").resolve()
 METADATA_DIR = (PROJECT_ROOT / "video_metadata").resolve()
 
 CACHE_ID_PATTERN = re.compile(r"^[0-9a-f]{16}$")
+UPLOAD_FILENAME_PATTERN = re.compile(
+    r"^[0-9a-f]{32}\.(mp4|webm|avi|mkv)$",
+    re.IGNORECASE,
+)
 ACTIVE_STATUSES = {"queued", "indexing"}
+_cleanup_thread = None
+_cleanup_stop = threading.Event()
 
 
 def utc_now():
@@ -313,6 +322,21 @@ def cleanup_expired_videos(
                     )
                     continue
 
+                archive_path = video_path.with_suffix(
+                    video_path.suffix + ".index.zip"
+                )
+
+                if archive_path.exists() or archive_path.is_symlink():
+                    if not safe_unlink(
+                        archive_path,
+                        UPLOAD_DIR,
+                        dry_run=False,
+                    ):
+                        summary["errors"] += 1
+                        continue
+
+                    summary["deleted_files"] += 1
+
                 # Delete the primary file before removing
                 # its database record. If deletion fails,
                 # preserve the record for a later retry.
@@ -326,6 +350,18 @@ def cleanup_expired_videos(
                         continue
 
                     summary["deleted_files"] += 1
+
+                thumbnails = PRIVATE_ROOT / video_id
+                if thumbnails.exists():
+                    try:
+                        if not is_inside_directory(thumbnails, PRIVATE_ROOT) or thumbnails.is_symlink():
+                            summary["skipped_unsafe"] += 1
+                            continue
+                        shutil.rmtree(thumbnails)
+                    except OSError:
+                        summary["errors"] += 1
+                        logger.exception("Could not clean thumbnails for %s.", video_id)
+                        continue
 
                 # Delete the database record and its
                 # related indexing/search records.
@@ -376,8 +412,86 @@ def cleanup_expired_videos(
             finally:
                 release_video_lock(lock)
 
+    if not dry_run:
+        with SessionLocal() as db:
+            expired_visitors = db.scalars(
+                select(VisitorSession).where(
+                    VisitorSession.expires_at <= utc_now()
+                )
+            ).all()
+            for visitor in expired_visitors:
+                has_videos = db.scalar(
+                    select(Video.id)
+                    .where(Video.visitor_id == visitor.id)
+                    .limit(1)
+                )
+                if has_videos is None:
+                    db.delete(visitor)
+            db.commit()
+
+            referenced = {
+                str(Path(path).resolve())
+                for path in db.scalars(select(Video.file_path)).all()
+                if path
+            }
+
+        # A crash during upload may leave an app-named file without a row.
+        # Preserve samples and every file still referenced by PostgreSQL.
+        for path in UPLOAD_DIR.iterdir():
+            if (
+                not UPLOAD_FILENAME_PATTERN.fullmatch(path.name)
+                or path.stem in SAMPLE_VIDEO_IDS
+                or path.is_symlink()
+                or not path.is_file()
+                or str(path.resolve()) in referenced
+            ):
+                continue
+            try:
+                if path.stat().st_mtime <= cutoff.timestamp():
+                    if safe_unlink(path, UPLOAD_DIR, dry_run=False):
+                        summary["deleted_files"] += 1
+            except OSError:
+                summary["errors"] += 1
+                logger.exception("Could not inspect orphan upload: %s", path)
+
+        # Atomic cache writes use a .tmp suffix. A file older than the
+        # visitor lifetime cannot belong to a supported processing job.
+        for path in CACHE_DIR.glob("*.tmp"):
+            if path.is_symlink() or not path.is_file():
+                continue
+            try:
+                if path.stat().st_mtime <= cutoff.timestamp():
+                    if safe_unlink(path, CACHE_DIR, dry_run=False):
+                        summary["deleted_files"] += 1
+            except OSError:
+                summary["errors"] += 1
+                logger.exception("Could not inspect temporary cache: %s", path)
+
     logger.info("Cleanup result: %s", summary)
     return summary
+
+
+def _cleanup_loop():
+    while not _cleanup_stop.is_set():
+        try:
+            cleanup_expired_videos(dry_run=False)
+        except Exception:
+            logger.exception("Scheduled visitor cleanup failed.")
+        _cleanup_stop.wait(15 * 60)
+
+
+def start_cleanup_scheduler():
+    """Start one background expiry-cleanup loop in public mode."""
+    global _cleanup_thread
+    if _cleanup_thread is not None and _cleanup_thread.is_alive():
+        return
+    _cleanup_stop.clear()
+    _cleanup_thread = threading.Thread(
+        target=_cleanup_loop,
+        name="visitor-cleanup",
+        daemon=True,
+    )
+    _cleanup_thread.start()
 
 
 if __name__ == "__main__":

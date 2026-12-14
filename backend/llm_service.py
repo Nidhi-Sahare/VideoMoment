@@ -173,6 +173,9 @@ class LLMService:
         self.base_url=base_url.rstrip("/")
         self.model=model
         self.timeout=timeout
+        self.provider=os.getenv("LLM_PROVIDER","ollama").lower()
+        if self.provider=="groq":
+            self.model=os.getenv("GROQ_MODEL","openai/gpt-oss-20b")
 
     async def answer_question(self,question:str,retrieval_result:dict[str,Any])->GroundedAnswer:
         if not question.strip():
@@ -183,7 +186,7 @@ class LLMService:
                 answer="I couldn't find enough textual evidence in this video to answer that question.",
                 citations=[],
                 model=self.model,
-                provider="ollama",
+                provider=self.provider,
                 grounded=False,)
         evidence,_=extract_evidence(retrieval_result)
         system_prompt="""
@@ -202,7 +205,7 @@ Rules:
 8. Avoid unnecessary introductory disclaimers.
 9. Do not claim to have personally watched the video.
 10. Never fabricate supporting citations.
-11. Keep answers concise and factual.
+11. Use concise plain text without Markdown, citation markers, or inline timestamps. The application adds validated evidence links.
 """.strip()
         user_prompt=f"""
 QUESTION:
@@ -220,12 +223,61 @@ Give a direct answer using only the evidence.
                 {"role":"system","content":system_prompt,},
                 {"role":"user","content":user_prompt,},],
             "options":{"temperature":0.1,},}
+        if self.provider=="groq":
+            api_key=os.getenv("GROQ_API_KEY","").strip()
+            if not api_key:
+                raise RuntimeError("GROQ_API_KEY is missing.")
+
+            try:
+                async with httpx.AsyncClient(timeout=60) as client:
+                    response=await client.post(
+                        "https://api.groq.com/openai/v1/chat/completions",
+                        headers={"Authorization":f"Bearer {api_key}"},
+                        json={
+                            "model":self.model,
+                            "messages":payload["messages"],
+                            "temperature":0.1,
+                            "max_completion_tokens":1024
+                        }
+                    )
+                    if response.status_code==429:
+                        raise RuntimeError("AI usage limit reached. Please try again later.")
+                    response.raise_for_status()
+
+                answer=response.json()["choices"][0]["message"]["content"].strip()
+
+            except httpx.HTTPError as exc:
+                raise RuntimeError("Groq request failed.") from exc
+
+            if not answer:
+                raise RuntimeError("Groq returned an empty answer.")
+
+            citations=select_supporting_citations(
+                answer=answer,
+                question=question,
+                records=records
+            )
+
+            return GroundedAnswer(
+                answer=answer,
+                citations=citations,
+                model=self.model,
+                provider="groq",
+                grounded=bool(citations)
+            )
+
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
-                response=await client.post(f"{self.base_url}/api/chat",json=payload)
+                api_key = os.getenv("OLLAMA_API_KEY", "").strip()
+                headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+                response = await client.post(
+                    f"{self.base_url}/api/chat",
+                    json=payload,
+                    headers=headers
+                )
                 response.raise_for_status()
         except httpx.ConnectError as exc:
-            raise RuntimeError("Cannot connect to Ollama. Start the Ollama application.") from exc
+            raise RuntimeError("Cannot connect to the configured Ollama server.") from exc
         except httpx.TimeoutException as exc:
             raise RuntimeError("Ollama took too long to respond.") from exc
         except httpx.HTTPStatusError as exc:
@@ -235,7 +287,7 @@ Give a direct answer using only the evidence.
         if not answer:
             raise RuntimeError("Ollama returned an empty answer.")
         citations=select_supporting_citations(answer=answer,question=question,records=records)
-        return GroundedAnswer(answer=answer,citations=citations,model=self.model,provider="ollama",grounded=True,)
+        return GroundedAnswer(answer=answer,citations=citations,model=self.model,provider=self.provider,grounded=bool(citations),)
 
 async def main():
     sample={

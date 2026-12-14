@@ -17,7 +17,7 @@ RELIABILITY_EXPONENT=1.0
 COVERAGE_PENALTY=0.20
 AGREEMENT_STRENGTH=0.08
 NORMALIZED_SCORE_CEILING=0.95
-text_model=SentenceTransformer("all-MiniLM-L6-v2")
+text_model=SentenceTransformer("all-MiniLM-L6-v2", device="cpu")
 
 def safe_float(value,default=0.0):
     try:

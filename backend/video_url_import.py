@@ -459,6 +459,11 @@ async def import_video_url(
     request: VideoURLRequest,
     http_request: Request,
 ):
+    if IS_PUBLIC:
+        raise HTTPException(
+            status_code=503,
+            detail="YouTube import is unavailable. Upload an MP4 or WebM you own or have permission to use.",
+        )
     # Authenticate before performing expensive work.
     visitor_id = None
 

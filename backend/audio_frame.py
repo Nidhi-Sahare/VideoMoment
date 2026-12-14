@@ -113,6 +113,7 @@ def transcribe_video(video_path):
         with transcript_path.open("r",encoding="utf-8") as file:
             return json.load(file)
 
+    require_cache(transcript_path, "Whisper")
     print("Transcribing video with Whisper...",flush=True)
     model=get_whisper_model()
     result=model.transcribe(str(video_path),fp16=WHISPER_FP16)
@@ -188,6 +189,7 @@ def get_transcript_embeddings(video_path,transcript):
             "Recomputing...",
             flush=True)
 
+    require_cache(embeddings_path, "Audio embeddings")
     print("Computing transcript embeddings...",flush=True)
     texts=[item["text"] for item in transcript]
     model=get_text_model()
@@ -327,3 +329,5 @@ def get_contextual_text_results(
 
     results.sort(key=lambda item:item["direct_score"],reverse=True)
     return results
+
+from cache_policy import require_cache

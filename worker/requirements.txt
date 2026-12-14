@@ -1,0 +1,11 @@
+gradio
+spaces
+numpy
+pillow
+transformers==5.17.0
+sentence-transformers==6.1.0
+openai-whisper==20250625
+ultralytics==8.4.168
+easyocr==1.7.2
+opencv-python-headless
+sentencepiece

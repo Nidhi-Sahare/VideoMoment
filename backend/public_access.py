@@ -13,6 +13,7 @@ Important:
 """
 
 import hmac
+import hashlib
 import logging
 import os
 import threading
@@ -80,8 +81,31 @@ AUTHORIZED_REQUESTS_PER_HOUR = _read_positive_int(
 def _client_key(request: Request) -> str:
     if request.client is None:
         return "unknown"
-
     return request.client.host or "unknown"
+
+
+def require_session_creation_limit(request: Request) -> None:
+    """Limit anonymous session creation to reduce token/DB flooding."""
+    if not IS_PUBLIC:
+        return
+
+    client = _client_key(request)
+    key = (client, "session")
+    now = time.monotonic()
+
+    with _lock:
+        history = _request_history[key]
+        while history and now - history[0] >= RATE_LIMIT_WINDOW_SECONDS:
+            history.popleft()
+
+        if len(history) >= 10:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many visitor sessions. Please try again later.",
+                headers={"Retry-After": "3600"},
+            )
+
+        history.append(now)
 
 
 def _valid_access_code(request: Request) -> bool:
@@ -155,6 +179,13 @@ def require_processing_access(
         return access_type
 
     client = _client_key(request)
+    if action == "new_video" and access_type == "anonymous":
+        authorization = request.headers.get("authorization", "")
+        token = authorization.partition(" ")[2].strip()
+        if token:
+            # Keep only a digest of the short-lived visitor token in the
+            # in-memory limiter; visitors behind the same NAT stay separate.
+            client = hashlib.sha256(token.encode("utf-8")).hexdigest()
     key = (client, access_type)
     now = time.monotonic()
 
@@ -228,3 +259,33 @@ def processing_slot():
         yield
     finally:
         _processing_slots.release()
+
+
+def require_query_limit(request: Request, action: str):
+    if not IS_PUBLIC:
+        return
+
+    limits = {
+        "search": 60,
+        "question": 20,
+    }
+
+    limit = limits[action]
+    key = (_client_key(request), action)
+    now = time.monotonic()
+
+    with _lock:
+        history = _request_history[key]
+
+        while history and now - history[0] >= 3600:
+            history.popleft()
+
+        if len(history) >= limit:
+            remaining = max(1, int(3600 - (now - history[0])))
+            raise HTTPException(
+                status_code=429,
+                detail="Hourly usage limit reached. Please try again later.",
+                headers={"Retry-After": str(remaining)},
+            )
+
+        history.append(now)

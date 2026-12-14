@@ -667,6 +667,7 @@ def localize_moments(
             "tails":tails}
 
         localized.append({
+            "video_duration":video_duration,
             "peak_timestamp":output_peak,
             "retrieval_peak_timestamp":peak,
             "relevance_score":float(result.get("relevance_score",0.0)),

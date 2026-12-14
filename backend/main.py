@@ -15,33 +15,39 @@ from fastapi import (
     FastAPI,File,HTTPException,UploadFile,
     Depends,Request
 )
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel,Field
-from sqlalchemy import select
+from sqlalchemy import select,text
 from starlette.concurrency import run_in_threadpool
 
 from database import SessionLocal
-from models import Video,IndexingJob,SearchHistory
-from sample_videos_api import router as sample_videos_router
+from models import Video,IndexingJob,SearchHistory,VisitorSession
+from sample_videos_api import list_sample_videos, router as sample_videos_router
 from video_url_import import router as video_url_import_router
 
 from deployment_config import (
-    IS_DEMO,IS_PUBLIC,FRONTEND_ORIGINS,
+    IS_DEMO,IS_PUBLIC,FRONTEND_ORIGINS,SAMPLE_VIDEO_IDS,
     PUBLIC_MAX_UPLOAD_MB,PUBLIC_MAX_VIDEO_SECONDS,
-    PUBLIC_MAX_CONCURRENT_JOBS,require_local_mode,
+    PUBLIC_MAX_CONCURRENT_JOBS,PUBLIC_MAX_PROCESSING_SECONDS,
+    require_local_mode,
     require_demo_video_access
 )
-from public_access import require_processing_access,processing_slot
+from public_access import (
+    require_processing_access,processing_slot,
+    require_session_creation_limit,
+)
 from visitor_auth import (
-    create_visitor_session, get_current_visitor_id, require_video_access
+    create_visitor_session, get_current_visitor, get_current_visitor_id, require_video_access
 )
 from video_lifecycle import (
     video_operation,
     begin_video_stream,
     end_video_stream,
 )
+from visitor_sessions import is_session_expired
+from thumbnails import PRIVATE_ROOT, generate_thumbnails, sample_thumbnail, thumbnail_path
 
 # Playback tickets are process-local; public hosting must use one worker.
 PLAYBACK_TICKET_SECONDS = 900
@@ -49,7 +55,7 @@ _playback_tickets = {}
 _playback_ticket_lock = threading.Lock()
 
 
-def _issue_playback_ticket(video_id: str) -> str:
+def _issue_playback_ticket(video_id: str, lifetime: float) -> str:
     ticket = secrets.token_urlsafe(32)
     digest = hashlib.sha256(ticket.encode("ascii")).hexdigest()
     with _playback_ticket_lock:
@@ -59,7 +65,7 @@ def _issue_playback_ticket(video_id: str) -> str:
                 del _playback_tickets[key]
         if len(_playback_tickets) >= 10000:
             raise HTTPException(status_code=503, detail="Playback tickets are temporarily unavailable.")
-        _playback_tickets[digest] = (video_id, now + PLAYBACK_TICKET_SECONDS)
+        _playback_tickets[digest] = (video_id, now + lifetime)
     return ticket
 
 
@@ -132,8 +138,11 @@ def validate_public_video_duration(video_path:Path)->None:
         result=subprocess.run(
             [
                 "ffprobe","-v","error",
-                "-show_entries","format=duration",
-                "-of","default=noprint_wrappers=1:nokey=1",
+                "-protocol_whitelist","file",
+                "-format_whitelist","mov,matroska,webm,avi",
+                "-select_streams","V:0",
+                "-show_entries","format=duration:stream=index",
+                "-of","json",
                 str(video_path)
             ],
             capture_output=True,
@@ -141,8 +150,11 @@ def validate_public_video_duration(video_path:Path)->None:
             timeout=30,
             check=True
         )
-        duration=float(result.stdout.strip())
-    except (subprocess.SubprocessError,ValueError,OSError) as error:
+        media=json.loads(result.stdout)
+        duration=float(media["format"]["duration"])
+        if not media.get("streams"):
+            raise ValueError("Missing video track.")
+    except (subprocess.SubprocessError,ValueError,OSError,KeyError) as error:
         raise HTTPException(
             status_code=400,
             detail=(
@@ -225,8 +237,20 @@ app.mount(
 )
 
 @app.get("/app",include_in_schema=False)
+@app.get("/index.html",include_in_schema=False)
+@app.get("/",include_in_schema=False)
 def serve_frontend():
-    return FileResponse(FRONTEND_DIR/"index.html")
+    catalog = list_sample_videos()
+    data = catalog.model_dump_json().replace("<", "\\u003c")
+    preloads = "\n".join(
+        f'<link rel="preload" as="image" href="{sample.thumbnail_url}">'
+        for sample in catalog.videos
+    )
+    html = (FRONTEND_DIR / "index.html").read_text(encoding="utf-8")
+    return HTMLResponse(html.replace(
+        "<!-- SAMPLE_LIBRARY -->",
+        f'{preloads}\n<script id="sampleLibraryData" type="application/json">{data}</script>',
+    ))
 
 app.add_middleware(
     CORSMiddleware,
@@ -259,6 +283,9 @@ app.include_router(
 @app.on_event("startup")
 def startup_recovery():
     recover_interrupted_indexing_jobs()
+    if IS_PUBLIC:
+        from session_cleanup import start_cleanup_scheduler
+        start_cleanup_scheduler()
 
 class HealthResponse(BaseModel):
     status:str
@@ -576,6 +603,18 @@ def sync_existing_index(video_id:str)->dict:
 def run_indexing_job(video_id:str):
     with indexing_lock:
         try:
+            processing_started=time.monotonic()
+
+            def enforce_processing_deadline():
+                if (
+                    IS_PUBLIC
+                    and time.monotonic()-processing_started
+                    > PUBLIC_MAX_PROCESSING_SECONDS
+                ):
+                    raise TimeoutError(
+                        "Indexing exceeded the configured processing-time limit."
+                    )
+
             metadata=load_metadata(video_id)
             video_path=resolve_video_file(metadata)
 
@@ -598,9 +637,26 @@ def run_indexing_job(video_id:str):
                 started_at=utc_now()
             )
 
-            from video_index import index_video
+            import os
+
+            indexing_provider = os.getenv(
+                "VIDEOMOMENT_INDEXING_PROVIDER",
+                "cloud" if IS_PUBLIC else "local"
+            ).strip().lower()
+
+            if indexing_provider == "cloud":
+                from cloud_indexing import index_video_cloud as index_video
+
+            elif indexing_provider == "local" and not IS_PUBLIC:
+                from video_index import index_video
+
+            else:
+                raise RuntimeError(
+                    "Unsupported indexing provider for this deployment."
+                )
 
             def progress_callback(event):
+                enforce_processing_deadline()
                 progress=int(event.get("progress",0))
                 stage=event.get("stage","indexing")
                 message=event.get("message","Indexing video.")
@@ -626,9 +682,21 @@ def run_indexing_job(video_id:str):
             with video_operation(video_id):
                 with processing_slot():
                     summary=index_video(
-                    str(video_path),
-                    progress_callback=progress_callback
-                )
+                        str(video_path),
+                        progress_callback=progress_callback
+                    )
+                    if video_id not in SAMPLE_VIDEO_IDS:
+                        progress_callback({
+                            "progress": 97,
+                            "stage": "thumbnails",
+                            "message": "Preparing timeline previews."
+                        })
+                        try:
+                            generate_thumbnails(video_path, PRIVATE_ROOT / video_id)
+                        except (OSError, ValueError, subprocess.SubprocessError):
+                            logger.warning("Could not generate thumbnails for %s.", video_id)
+
+            enforce_processing_deadline()
 
             update_metadata(
                 video_id,
@@ -657,9 +725,12 @@ def run_indexing_job(video_id:str):
             )
 
         except Exception as error:
-            logger.exception(
-                "Indexing failed: %s",
-                video_id
+            from gpu_client import CloudIndexingError
+
+            logger.error("Indexing failed for %s (%s).", video_id, type(error).__name__)
+            detail = (
+                str(error) if isinstance(error, CloudIndexingError)
+                else "Indexing could not complete. Try again or use a shorter MP4."
             )
 
             try:
@@ -669,7 +740,7 @@ def run_indexing_job(video_id:str):
                     indexed=False,
                     stage="failed",
                     message="Video indexing failed.",
-                    error=str(error)
+                    error=detail
                 )
 
                 update_indexing_job(
@@ -677,7 +748,7 @@ def run_indexing_job(video_id:str):
                     status="failed",
                     stage="failed",
                     message="Video indexing failed.",
-                    error=str(error),
+                    error=detail,
                     completed_at=utc_now()
                 )
 
@@ -774,9 +845,10 @@ def start_indexing_job(video_id:str):
             raise
 
 @app.post("/visitors/session", tags=["Visitors"])
-def new_visitor_session():
+def new_visitor_session(request: Request):
     if not IS_PUBLIC:
         raise HTTPException(status_code=404, detail="Not available in local mode.")
+    require_session_creation_limit(request)
     return create_visitor_session()
 
 @app.get(
@@ -791,6 +863,28 @@ def health():
         version=app.version
     )
 
+@app.get("/runtime-config", tags=["System"])
+def runtime_config():
+    return {
+        "public_mode": IS_PUBLIC,
+        "youtube_import_enabled": not (IS_PUBLIC or IS_DEMO),
+        "max_upload_mb": PUBLIC_MAX_UPLOAD_MB if IS_PUBLIC else None,
+        "max_video_seconds": PUBLIC_MAX_VIDEO_SECONDS if IS_PUBLIC else None,
+    }
+
+@app.get("/health/ready", tags=["System"])
+def readiness():
+    try:
+        with SessionLocal() as db:
+            db.execute(text("SELECT 1"))
+    except Exception as error:
+        logger.exception("Readiness check failed.")
+        raise HTTPException(
+            status_code=503,
+            detail="PostgreSQL is not reachable.",
+        ) from error
+    return {"status": "ready", "database": "connected"}
+
 @app.post(
     "/videos/upload",
     response_model=VideoResponse,
@@ -802,8 +896,22 @@ async def upload_video(
     request:Request
 ):
     require_local_mode()
-    require_processing_access(request)
     visitor_id = get_current_visitor_id(request) if IS_PUBLIC else None
+
+    if IS_PUBLIC:
+        with SessionLocal() as db:
+            already_has_video=db.scalar(
+                select(Video.id)
+                .where(Video.visitor_id==visitor_id)
+                .limit(1)
+            )
+        if already_has_video is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="This visitor session already has a video. Start a new session to upload another.",
+            )
+
+    require_processing_access(request)
 
     original_filename=Path(file.filename or "").name
     extension=Path(original_filename).suffix.lower()
@@ -853,6 +961,31 @@ async def upload_video(
 
         def save_video_record():
             with SessionLocal() as db:
+                if IS_PUBLIC:
+                    # Serialize uploads for a visitor so two concurrent
+                    # requests cannot both consume the one-video allowance.
+                    visitor=db.scalar(
+                        select(VisitorSession)
+                        .where(VisitorSession.id==visitor_id)
+                        .with_for_update()
+                    )
+                    if visitor is None or is_session_expired(visitor.expires_at):
+                        raise HTTPException(
+                            status_code=401,
+                            detail="Visitor session expired. Reload the page to start a new session.",
+                        )
+
+                    existing_video_id=db.scalar(
+                        select(Video.id)
+                        .where(Video.visitor_id==visitor_id)
+                        .limit(1)
+                    )
+                    if existing_video_id is not None:
+                        raise HTTPException(
+                            status_code=409,
+                            detail="This visitor session already has a video. Start a new session to upload another.",
+                        )
+
                 video=Video(
                     id=video_id,
                     visitor_id=visitor_id,
@@ -968,8 +1101,10 @@ async def search_video_endpoint(
     request:SearchRequest,
     http_request:Request
 ):
+    from public_access import require_query_limit
+    require_query_limit(http_request, "search")
     require_demo_video_access(video_id)
-    require_video_access(video_id, http_request)
+    await run_in_threadpool(require_video_access, video_id, http_request)
 
     metadata=await run_in_threadpool(
         sync_existing_index,
@@ -995,17 +1130,27 @@ async def search_video_endpoint(
         )
 
     try:
-        from retrieval_service import search_video
-
         def perform_search():
             with video_operation(video_id):
                 with search_lock:
+                    import torch
+                    import video_frames, audio_frame
+                    import ocr_detection, yolo_detection
+
+                    video_frames.device = torch.device("cpu")
+                    audio_frame.DEVICE = torch.device("cpu")
+                    audio_frame.WHISPER_FP16 = False
+                    ocr_detection.DEVICE = "cpu"
+                    yolo_detection.DEVICE = "cpu"
+
+                    from retrieval_service import search_video
+
                     return search_video(
-                    video_path=str(video_path),
-                    query=request.query,
-                    top_k=request.top_k,
-                    fusion_method=request.fusion_method
-                )
+                        str(video_path),
+                        request.query,
+                        top_k=request.top_k,
+                        fusion_method=request.fusion_method
+                    )
 
         result=await run_in_threadpool(
             perform_search
@@ -1069,17 +1214,57 @@ async def search_video_endpoint(
 
 @app.post("/videos/{video_id}/playback-ticket", tags=["Videos"])
 def create_playback_ticket(video_id: str, request: Request):
+    validate_video_id(video_id)
     require_demo_video_access(video_id)
-    require_video_access(video_id, request)
-    metadata = load_metadata(video_id)
-    resolve_video_file(metadata)
+    if video_id in SAMPLE_VIDEO_IDS:
+        if not (UPLOAD_DIR / f"{video_id}.mp4").is_file():
+            raise HTTPException(status_code=404, detail="Video file not found.")
+        return {"stream_url": f"/videos/{video_id}/stream", "expires_in": None}
+    visitor = get_current_visitor(request) if IS_PUBLIC else None
+    video = require_video_access(video_id, request, visitor=visitor)
+    resolve_video_file(video_to_metadata(video))
     if not IS_PUBLIC:
         return {"stream_url": f"/videos/{video_id}/stream", "expires_in": None}
-    ticket = _issue_playback_ticket(video_id)
+    expires = visitor.expires_at
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    lifetime = min(PLAYBACK_TICKET_SECONDS, (expires - utc_now()).total_seconds())
+    if lifetime <= 0:
+        raise HTTPException(status_code=401, detail="Visitor session expired.")
+    ticket = _issue_playback_ticket(video_id, lifetime)
     return {
         "stream_url": f"/videos/{video_id}/stream?ticket={ticket}",
-        "expires_in": PLAYBACK_TICKET_SECONDS,
+        "expires_in": int(lifetime),
     }
+
+
+@app.get("/videos/{video_id}/thumbnails/v1/{seconds}.jpg", tags=["Videos"])
+def serve_thumbnail(video_id: str, seconds: int, request: Request, ticket: str | None = None):
+    validate_video_id(video_id)
+    require_demo_video_access(video_id)
+    sample = video_id in SAMPLE_VIDEO_IDS
+    if not sample:
+        if IS_PUBLIC and ticket:
+            _verify_playback_ticket(video_id, ticket)
+        else:
+            require_video_access(video_id, request)
+    if not 0 <= seconds <= 3600:
+        raise HTTPException(status_code=404, detail="Thumbnail not found.")
+
+    headers = {"Cache-Control": "public, max-age=86400" if sample else "private, no-store"}
+    if sample:
+        image = sample_thumbnail(video_id, seconds)
+        if image:
+            return Response(image, media_type="image/jpeg", headers=headers)
+    else:
+        with video_operation(video_id):
+            path = thumbnail_path(video_id, seconds)
+            if path:
+                begin_video_stream(video_id)
+                return LifecycleFileResponse(
+                    path, video_id=video_id, media_type="image/jpeg", headers=headers
+                )
+    raise HTTPException(status_code=404, detail="Thumbnail not found.")
 
 
 class LifecycleFileResponse(FileResponse):
@@ -1096,9 +1281,15 @@ class LifecycleFileResponse(FileResponse):
             end_video_stream(self.video_id)
 
 
-@app.get("/videos/{video_id}/stream", tags=["Videos"])
+@app.api_route("/videos/{video_id}/stream", methods=["GET", "HEAD"], tags=["Videos"])
 def stream_video(video_id: str, request: Request, ticket: str | None = None):
     require_demo_video_access(video_id)
+    if video_id in SAMPLE_VIDEO_IDS:
+        path = UPLOAD_DIR / f"{video_id}.mp4"
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Video file not found.")
+        return FileResponse(path, media_type="video/mp4",
+                            headers={"Cache-Control": "public, max-age=3600"})
     if IS_PUBLIC:
         _verify_playback_ticket(video_id, ticket)
     else:

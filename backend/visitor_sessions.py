@@ -17,12 +17,13 @@ import hmac
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
+from deployment_config import SESSION_EXPIRY_SECONDS
 
 
 TOKEN_BYTES = 32
 TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_-]{43}$")
 
-SESSION_LIFETIME_SECONDS = 7200
+SESSION_LIFETIME_SECONDS = SESSION_EXPIRY_SECONDS
 
 
 def utc_now():

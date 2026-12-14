@@ -5,7 +5,7 @@ from typing import Any
 from multimodal_retrieval import get_multimodal_results
 from temporal_localization import localize_moments
 import re
-from query_analysis import analyze_query
+from query_analysis import analyze_query, tokenize
 
 SUPPORTED_FUSION_METHODS={"fixed","query_aware","reliability_aware"}
 DEFAULT_FUSION_METHOD="reliability_aware"
@@ -74,24 +74,30 @@ def extract_interval(moment:dict)->tuple[float,float]:
     peak=max(0.0,safe_number(moment.get("peak_timestamp",0.0)))
     return peak,peak+1.0
 
-def format_evidence(evidence:Any)->list[dict]:
+def format_evidence(evidence:Any, video_duration:float)->list[dict]:
     if not isinstance(evidence,list):
         return []
     formatted=[]
     for item in evidence:
         if not isinstance(item,dict):
             continue
+        start = safe_number(item.get("timestamp"), -1.0)
+        if not 0 <= start < video_duration:
+            continue
+        end = max(start, min(video_duration, safe_number(item.get("end"), start)))
         formatted.append({
             "modality":str(item.get("modality","unknown")),
-            "timestamp":safe_number(item.get("timestamp",0.0)),
-            "end":safe_number(item["end"]) if item.get("end") is not None else None,
+            "timestamp":start,
+            "end":end,
             "score":safe_number(item.get("score",0.0)),
             "description":str(item.get("description","")),})
     return formatted
 
 def format_moment(moment:dict,rank:int)->dict:
     start,end=extract_interval(moment)
-    evidence=format_evidence(moment.get("evidence",[]))
+    video_duration = moment["video_duration"]
+    start, end = min(start, video_duration), min(end, video_duration)
+    evidence=format_evidence(moment.get("evidence",[]), video_duration)
     modalities=moment.get("modalities",[])
     if not isinstance(modalities,(list,tuple,set)):
         modalities=[]
@@ -145,7 +151,10 @@ def filter_explicit_mentions(moments:list[dict],query:str)->list[dict]:
     target=analysis.get("mention_target")
     if not target:
         return moments
-    pattern=re.compile(r"(?<!\w)"+re.escape(target)+r"(?!\w)",flags=re.IGNORECASE)
+    normalized_target = " ".join(tokenize(target))
+    if not normalized_target:
+        return moments
+    pattern = re.compile(r"(?<!\w)" + re.escape(normalized_target) + r"(?!\w)")
     verified=[]
     for moment in moments:
         evidence=moment.get("evidence",[])
@@ -157,10 +166,52 @@ def filter_explicit_mentions(moments:list[dict],query:str)->list[dict]:
             if item.get("modality")!="audio":
                 continue
             description=str(item.get("description",""))
-            if pattern.search(description):
+            if pattern.search(" ".join(tokenize(description))):
                 verified.append(moment)
                 break
     return verified
+
+
+def rerank_moments(moments, query):
+    stopwords = {
+        "find", "show", "the", "a", "an", "is",
+        "what", "does", "about", "video", "say",
+        "where", "when", "me", "of", "in", "to"
+    }
+
+    terms = set(re.findall(r"[a-z0-9]+", query.lower()))
+    terms -= stopwords
+
+    ranked = []
+
+    for original in moments:
+        moment = dict(original)
+        base = safe_number(moment.get("relevance_score"))
+        lexical = 0.0
+
+        for item in moment.get("evidence", []):
+            if item.get("modality") not in ("audio", "ocr", "objects"):
+                continue
+
+            words = set(re.findall(
+                r"[a-z0-9]+",
+                str(item.get("description", "")).lower()
+            ))
+
+            coverage = len(terms & words) / max(1, len(terms))
+            lexical = max(lexical, coverage)
+
+        moment["relevance_score"] = (
+            0.75 * base + 0.25 * lexical
+        )
+        ranked.append(moment)
+
+    return sorted(
+        ranked,
+        key=lambda m: m["relevance_score"],
+        reverse=True
+    )
+
 
 def search_video(video_path:str,query:str,top_k:int=DEFAULT_TOP_K,fusion_method:str=DEFAULT_FUSION_METHOD)->dict:
     resolved_path=validate_search_request(
@@ -174,8 +225,6 @@ def search_video(video_path:str,query:str,top_k:int=DEFAULT_TOP_K,fusion_method:
     print("\n"+"="*60,flush=True)
     print("VIDEO MOMENT RETRIEVAL SERVICE",flush=True)
     print("="*60,flush=True)
-    print("Video:",resolved_path,flush=True)
-    print("Query:",query,flush=True)
     print("Fusion:",fusion_method,flush=True)
     print("Top K:",top_k,flush=True)
 
@@ -203,7 +252,8 @@ def search_video(video_path:str,query:str,top_k:int=DEFAULT_TOP_K,fusion_method:
     timings["temporal_localization"]=time.perf_counter()-stage_start
 
     stage_start=time.perf_counter()
-    unique_results=remove_duplicate_moments(localized_results,overlap_threshold=0.90)
+    localized_results=rerank_moments(localized_results,query)
+    unique_results=remove_duplicate_moments(localized_results,overlap_threshold=0.60)
     unique_results=filter_explicit_mentions(unique_results,query)
     timings["duplicate_removal"]=time.perf_counter()-stage_start
 

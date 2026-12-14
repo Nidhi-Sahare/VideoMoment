@@ -15,8 +15,9 @@
     rel="stylesheet"
   >
 
-  <link rel="stylesheet" href="./style.css">
-  <script src="./script.js" defer></script>
+  <link rel="stylesheet" href="/static/style.css">
+  <!-- SAMPLE_LIBRARY -->
+  <script src="/static/script.js?v=media-3" defer></script>
 </head>
 
 <body>
@@ -101,7 +102,7 @@
 
         <div class="intro-description">
           <p>
-            Upload a video or use a public link,
+            Upload a video or choose a sample,
             then find moments or ask questions
             about its content.
           </p>
@@ -125,7 +126,7 @@
                 stroke-linejoin="round"
               />
             </svg>
-            <span>Upload MP4</span>
+            <span>Upload Video</span>
           </button>
 
           <button
@@ -147,7 +148,7 @@
           <input
             type="file"
             id="videoFileInput"
-            accept=".mp4,video/mp4"
+            accept=".mp4,.webm,video/mp4,video/webm"
             hidden
           >
         </div>
@@ -224,6 +225,7 @@
             <span aria-hidden="true">&nearr;</span>
           </div>
           <div class="ask-video-answer-text" id="askVideoAnswerText"></div>
+          <div id="answerCitations" aria-label="Supporting timestamps"></div>
         </div>
       </section>
 

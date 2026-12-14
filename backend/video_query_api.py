@@ -5,6 +5,7 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from query_router import QueryIntentRouter
 
@@ -36,6 +37,7 @@ class VideoQueryResponse(BaseModel):
     routing_reason: str
 
     answer: str | None = None
+    answer_status: Literal["grounded", "insufficient_evidence", "unavailable"] | None = None
     citations: list[dict] = Field(default_factory=list)
     moments: list[dict] = Field(default_factory=list)
 
@@ -124,9 +126,14 @@ async def query_video(
     from visitor_auth import require_video_access
 
     require_demo_video_access(video_id)
-    require_video_access(video_id, http_request)
+    await run_in_threadpool(require_video_access, video_id, http_request)
+
+    from public_access import require_query_limit
 
     routing = intent_router.classify(query)
+
+    if routing.intent != "moment_search":
+        require_query_limit(http_request, "question")
 
     logger.info(
         "VideoMoment query intent: %s",
@@ -190,15 +197,27 @@ async def query_video(
 
     except RuntimeError as error:
         logger.warning(
-            "Ollama unavailable for video %s: %s",
+            "LLM unavailable for video %s: %s",
             video_id,
             error,
         )
 
-        raise HTTPException(
-            status_code=503,
-            detail=str(error),
-        ) from error
+        return VideoQueryResponse(
+            video_id=video_id,
+            query=query,
+            intent=routing.intent,
+            routing_confidence=routing.confidence,
+            routing_reason=routing.reason,
+            answer="Answers are temporarily unavailable. You can still review the matching moments.",
+            answer_status="unavailable",
+            moments=moments,
+            total_results=len(moments),
+            seek_to=seek_to,
+            stream_url=stream_url,
+            fusion_method=request.fusion_method,
+            retrieval_time_seconds=search_result.processing_time_seconds,
+            llm_grounded=False,
+        )
 
     except Exception as error:
         logger.exception(
@@ -257,6 +276,9 @@ async def query_video(
         if matched:
             valid_citations.append(citation)
 
+    grounded = bool(valid_citations) and llm_result.grounded
+    if not grounded:
+        valid_citations = []
     seek_to = choose_seek_time(
         moments,
         valid_citations,
@@ -268,7 +290,11 @@ async def query_video(
         intent=routing.intent,
         routing_confidence=routing.confidence,
         routing_reason=routing.reason,
-        answer=llm_result.answer,
+        answer=(
+            llm_result.answer if grounded
+            else "I couldn't verify an answer from the available video evidence."
+        ),
+        answer_status="grounded" if grounded else "insufficient_evidence",
         citations=valid_citations,
         moments=moments,
         total_results=len(moments),
@@ -281,5 +307,5 @@ async def query_video(
         ),
         llm_used=True,
         llm_model=llm_result.model,
-        llm_grounded=llm_result.grounded,
+        llm_grounded=grounded,
     )

@@ -1,42 +1,50 @@
-# Python
+# Python and local environments
 .venv/
 venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
-# Environment variables and secrets
+# Secrets and local service configuration
 .env
 .env.*
 !.env.example
 *.pem
 *.key
 
-# Video files and uploads
+# Video inputs and generated media, metadata, and indexes
 uploads/
+video_metadata/
+video_cache/
+deployment_cache/
+sample_thumbnails/
+exports/
 *.mp4
 *.webm
 *.mov
 *.avi
 *.mkv
+*.zip
+*.npz
+*.npy
 
-# Generated caches and models
-video_cache/
-deployment_cache/
+# Model artifacts and runtime caches
 .cache/
 *.pt
 *.pth
 *.onnx
-*.npz
-*.npy
+*.safetensors
 
-# Local databases
+# Local databases, logs, backup and temporary files
 *.db
 *.sqlite
 *.sqlite3
-
-# Temporary files
 *.log
+*.tmp
+*.bak
+*.bundle
 tmp/
 temp/
 
@@ -45,6 +53,3 @@ temp/
 .idea/
 .DS_Store
 Thumbs.db
-
-# Generated video metadata
-video_metadata/

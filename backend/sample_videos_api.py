@@ -11,6 +11,7 @@ class SampleVideoResponse(BaseModel):
     category:str
     example_queries:list[str]=Field(default_factory=list)
     stream_url:str
+    thumbnail_url:str
     status_url:str
     search_url:str
 
@@ -27,6 +28,7 @@ def build_sample_response(sample:dict)->SampleVideoResponse:
         category=sample["category"],
         example_queries=sample.get("example_queries",[]),
         stream_url=f"/videos/{video_id}/stream",
+        thumbnail_url=f"/videos/{video_id}/thumbnails/v1/6.jpg",
         status_url=f"/videos/{video_id}/status",
         search_url=f"/videos/{video_id}/search",)
 
