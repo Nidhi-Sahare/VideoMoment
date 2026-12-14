@@ -8,25 +8,9 @@ Try one of the three indexed demos or upload an MP4 or WebM. Search for “a lap
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    Browser["Browser<br/>Upload, search, and timestamp playback"]
-    Website["Website Space<br/>FastAPI and JavaScript"]
-    Worker["ZeroGPU worker<br/>Gradio and PyTorch"]
-    Models["SigLIP, Whisper, MiniLM,<br/>YOLO11n, and EasyOCR"]
-    Artifacts["Space files<br/>Validated indexes, video, and JPEGs"]
-    Database[("Neon PostgreSQL<br/>Sessions, videos, and job metadata")]
-    Answer["Groq<br/>Evidence-bound Q&A"]
+![VideoMoment architecture showing the browser, FastAPI website, ZeroGPU worker, storage, Neon, and Groq](docs/architecture.svg)
 
-    Browser -->|"Video and queries"| Website
-    Website -->|"Authenticated indexing job"| Worker
-    Worker --> Models
-    Models -->|"Portable index archive"| Website
-    Website <-->|"Import and retrieve"| Artifacts
-    Website <-->|"Ownership and job state"| Database
-    Website <-->|"Selected evidence and answer"| Answer
-    Website -->|"Moments, JPEGs, and HTTP byte ranges"| Browser
-```
+[Mermaid source](docs/architecture.mmd)
 
 The [website Space](https://huggingface.co/spaces/nidhisahare/VideoMoment-CPU) serves the UI, API, and CPU retrieval. The [worker Space](https://huggingface.co/spaces/nidhisahare/VideoMoment) runs indexing on ZeroGPU. Hugging Face hosts both apps, Neon stores metadata, and Groq answers questions from retrieved evidence. The verified deployment used no paid hosting and needs no local server.
 
@@ -97,6 +81,7 @@ worker/backend/         Worker-side feature extraction
 worker/gpu_export.py    Portable index archive writer
 worker/README.md        Worker Space settings
 deploy/website/         Website Space settings
+docs/architecture.mmd   Editable architecture diagram
 .env.example            Local and deployment configuration template
 ```
 

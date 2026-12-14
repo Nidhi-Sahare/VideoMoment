@@ -1,0 +1,17 @@
+flowchart LR
+    Browser["Browser<br/>Upload, search, and timestamp playback"]
+    Website["Website Space<br/>FastAPI and JavaScript"]
+    Worker["ZeroGPU worker<br/>Gradio and PyTorch"]
+    Models["SigLIP, Whisper, MiniLM,<br/>YOLO11n, and EasyOCR"]
+    Artifacts["Space files<br/>Validated indexes, video, and JPEGs"]
+    Database[("Neon PostgreSQL<br/>Sessions, videos, and job metadata")]
+    Answer["Groq<br/>Evidence-bound Q&A"]
+
+    Browser -->|"Video and queries"| Website
+    Website -->|"Authenticated indexing job"| Worker
+    Worker --> Models
+    Models -->|"Portable index archive"| Website
+    Website <-->|"Import and retrieve"| Artifacts
+    Website <-->|"Ownership and job state"| Database
+    Website <-->|"Selected evidence and answer"| Answer
+    Website -->|"Moments, JPEGs, and HTTP byte ranges"| Browser
