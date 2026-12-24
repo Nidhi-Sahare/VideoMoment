@@ -10,7 +10,6 @@ __pycache__/
 # Secrets and local service configuration
 .env
 .env.*
-!.env.example
 *.pem
 *.key
 

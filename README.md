@@ -1,10 +1,10 @@
 # VideoMoment
 
-[**Open the live application**](https://nidhisahare-videomoment-cpu.hf.space/)
+**Hosted demo status (24 December 2026): temporarily unavailable.** The website Space reported a runtime error on startup. [View hosting status](https://huggingface.co/spaces/nidhisahare/VideoMoment-CPU) · [Direct application URL](https://nidhisahare-videomoment-cpu.hf.space/) · [Run locally](#run-locally)
 
 VideoMoment searches inside videos with natural language. A viewer can locate a spoken phrase, an object, an action, or on-screen text without scrubbing through an entire recording. Results include time ranges and previews. Questions about the video return an answer with evidence links when the retrieved material supports one.
 
-Try one of the three indexed demos or upload an MP4 or WebM. Search for “a laptop showing woodland footage” in the citizen-science demo, or ask the Artemis II demo “What launch window does NASA announce?” Selecting a result or a citation jumps directly to that part of the video.
+When the hosted application is running, try one of the three indexed demos or upload an MP4 or WebM. Search for “a laptop showing woodland footage” in the citizen-science demo, or ask the Artemis II demo “What launch window does NASA announce?” Selecting a result or a citation jumps directly to that part of the video.
 
 ## Architecture
 
@@ -82,7 +82,6 @@ worker/gpu_export.py    Portable index archive writer
 worker/README.md        Worker Space settings
 deploy/website/         Website Space settings
 docs/architecture.mmd   Editable architecture diagram
-.env.example            Local and deployment configuration template
 ```
 
 ## Run locally
@@ -95,10 +94,9 @@ cd VideoMoment
 python -m venv .venv
 source .venv/bin/activate                 # PowerShell uses .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-cp .env.example .env                      # PowerShell uses Copy-Item .env.example .env
 ```
 
-Set `DATABASE_URL` in `.env` to your local PostgreSQL connection URL with the `postgresql+psycopg` driver. Place the official Ultralytics `yolo11n.pt` weights at the repository root for local indexing. The other model files are acquired when used. For local Q&A, run Ollama with `llama3.2:3b`, or set `LLM_PROVIDER=groq` and supply your own `GROQ_API_KEY`. Search works independently of the answer provider.
+Create a **local, untracked** `.env` file in the repository root. Set `DATABASE_URL` to your own PostgreSQL connection URL using the `postgresql+psycopg` driver (for example, `postgresql+psycopg://USER:PASSWORD@localhost:5432/videomoment` with your own credentials). For local indexing, set `DEPLOY_MODE=local`, `VIDEOMOMENT_INDEXING_PROVIDER=local`, and `LLM_PROVIDER=ollama`. Set `FRONTEND_ORIGINS=http://127.0.0.1:8000` if needed. Keep `.env` and any API keys out of Git; production credentials belong in the hosting provider's secrets manager. Place the official Ultralytics `yolo11n.pt` weights at the repository root for local indexing. The other model files are acquired when used. For local Q&A, run Ollama with `llama3.2:3b`, or set `LLM_PROVIDER=groq` and supply your own `GROQ_API_KEY`. Search works independently of the answer provider.
 
 ```bash
 python backend/models.py
@@ -120,6 +118,8 @@ node --check frontend/script.js
 - **Worker Space** — Deploy the contents of `worker/` at the root of a Gradio ZeroGPU Space. Supply the corresponding YOLO11n weights and FFmpeg/FFprobe on the worker. Set the same `WORKER_API_KEY` in the worker’s Space secrets. The website also requires FFmpeg/FFprobe for validation and thumbnails.
 
 Verified code references on Hugging Face are [website `84a15f6`](https://huggingface.co/spaces/nidhisahare/VideoMoment-CPU/tree/84a15f63e74fe3e09696659345f93a3d4277b61a) and [worker `f6b717c`](https://huggingface.co/spaces/nidhisahare/VideoMoment/tree/f6b717cd7d6e0d889eec1410d5c92c92307ca27c). The source mirror excludes runtime media, generated assets, model weights, and unused duplicate worker code.
+
+If the website reports `Cannot find empty port in range: 7860-7860`, inspect the website Space's runtime logs and restart the Space from its settings. Verify the direct application URL and a demo search after restart. Do not change the advertised serving port without coordinating the host configuration. GitHub changes do not automatically redeploy the Spaces.
 
 ## Known limitations
 
