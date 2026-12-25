@@ -116,6 +116,8 @@ python -m unittest discover -s backend -p test_video_lifecycle.py
 python backend/query_router.py
 python backend/temporal_localization.py --self-test
 node --check frontend/script.js
+node frontend/test_playback.js
+python -m unittest discover -s backend -p test_retrieval_regression.py
 ```
 
 ## Cloud deployment
@@ -125,11 +127,12 @@ node --check frontend/script.js
 
 Verified code references on Hugging Face are [website `f72a3eb`](https://huggingface.co/spaces/nidhisahare/VideoMoment-CPU/tree/f72a3eb37b06354137ec4be712ecaafca68d338a) and [worker `f6b717c`](https://huggingface.co/spaces/nidhisahare/VideoMoment/tree/f6b717cd7d6e0d889eec1410d5c92c92307ca27c). The source mirror excludes runtime media, generated assets, model weights, and unused duplicate worker code.
 
-If the website reports `Cannot find empty port in range: 7860-7860`, inspect the website Space's runtime logs and restart the Space from its settings. Verify the direct application URL and a demo search after restart. Do not change the advertised serving port without coordinating the host configuration. GitHub changes do not automatically redeploy the Spaces.
+If the website reports `Cannot find empty port in range: 7860-7860`, inspect the website Space's runtime logs. The website launcher now allows up to 90 seconds for server startup rather than treating a slow startup as a port conflict. Restart the Space from its settings if needed. Verify the direct application URL and a demo search after restart. Do not change the advertised serving port without coordinating the host configuration. GitHub changes do not automatically redeploy the Spaces.
 
 ## Known limitations
 
 - ZeroGPU queues, cold starts, and free usage quotas affect indexing. A clip within the five-minute upload limit can still request more GPU time than is currently available.
-- Public YouTube import is unavailable. Upload an MP4 or WebM you own or have permission to use.
+- Public YouTube import is intentionally unavailable. Upload an MP4 or WebM you own or have permission to use.
+- The 25 December live tests reproduced a sample playback error after an upload and a subsecond timestamp display issue. The fixes and regression checks are on GitHub; the website Space must be redeployed to apply them. Secondary search matches can still be irrelevant, so inspect the evidence.
 - Video encoding, speech quality, small text, and ambiguous descriptions affect evidence quality. Answers depend on the transcript and OCR retrieved for the question.
 - Quotas, playback tickets, and active job coordination are process-local. The deployed website uses a single process.
