@@ -240,6 +240,27 @@ def authenticate_worker(request):
 
     return None
 
+from gradio.http_server import Server
+from threading import Thread
+from time import monotonic, sleep
+
+def run_in_thread_with_startup_timeout(self):
+    self.thread = Thread(target=self.run, daemon=True)
+    if getattr(self, "reloader", None):
+        self.watch_thread = Thread(target=self.watch, daemon=True)
+        self.watch_thread.start()
+    self.thread.start()
+    deadline = monotonic() + 90
+    while not self.started:
+        if not self.thread.is_alive():
+            raise RuntimeError("VideoMoment server exited during startup; inspect preceding logs.")
+        if monotonic() >= deadline:
+            self.should_exit = True
+            raise RuntimeError("VideoMoment startup exceeded 90 seconds; inspect database connectivity.")
+        sleep(0.01)
+
+Server.run_in_thread = run_in_thread_with_startup_timeout
+
 demo.queue(default_concurrency_limit=1).launch(
     _app=native_app,
     app_kwargs={"lifespan": website_lifespan},
