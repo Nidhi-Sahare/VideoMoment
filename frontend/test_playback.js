@@ -1,0 +1,24 @@
+const {readFileSync}=require("node:fs");
+const assert=require("node:assert/strict");
+const vm=require("node:vm");
+const path=require("node:path");
+const source=readFileSync(path.join(__dirname,"script.js"),"utf8");
+const code=source.slice(source.indexOf("function formatTime("),source.indexOf("function setMessage("))+source.slice(source.indexOf("async function getPlaybackUrl("),source.indexOf("/* =========================================================",source.indexOf("async function getPlaybackUrl(")));
+let calls=0;
+const state={sessionMode:"public",samples:[{video_id:"demo"}]};
+const ctx={state,API_BASE:"https://example.test",URL,resolveMediaUrl:v=>"https://example.test"+v,apiRequest:async()=>{calls++;return {stream_url:"/videos/private/stream?ticket=abc"}}};
+vm.createContext(ctx);
+vm.runInContext(code,ctx);
+(async()=>{
+  assert.equal(await ctx.getPlaybackUrl("demo"),"https://example.test/videos/demo/stream");
+  assert.equal(calls,0);
+  assert.equal(await ctx.getPlaybackUrl("private"),"https://example.test/videos/private/stream?ticket=abc");
+  assert.equal(calls,1);
+  ctx.apiRequest=async()=>({stream_url:"/videos/private/stream"});
+  await assert.rejects(ctx.getPlaybackUrl("private"),/missing its security ticket/);
+  state.sessionMode="local";
+  assert.equal(await ctx.getPlaybackUrl("private"),"https://example.test/videos/private/stream");
+  assert.equal(ctx.formatMomentRange(0,0.5),"00:00.000 - 00:00.500");
+  assert.equal(ctx.formatMomentRange(4,8),"00:04 - 00:08");
+  console.log("Playback and timestamp regression checks passed");
+})().catch(e=>{console.error(e);process.exitCode=1});
