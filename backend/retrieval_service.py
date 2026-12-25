@@ -258,7 +258,14 @@ def search_video(video_path:str,query:str,top_k:int=DEFAULT_TOP_K,fusion_method:
     timings["duplicate_removal"]=time.perf_counter()-stage_start
 
     stage_start=time.perf_counter()
-    moments=[format_moment(moment,rank=index) for index,moment in enumerate(unique_results[:top_k],start=1)]
+    moments=[]
+    for candidate in unique_results:
+        moment=format_moment(candidate,rank=len(moments)+1)
+        if moment["end"]<=moment["start"]:
+            continue
+        moments.append(moment)
+        if len(moments)>=top_k:
+            break
     timings["moment_formatting"]=time.perf_counter()-stage_start
 
     stage_start=time.perf_counter()
