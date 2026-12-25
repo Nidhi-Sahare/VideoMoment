@@ -88,6 +88,16 @@ function formatTime(seconds) {
     : `${pad(minutes)}:${pad(secs)}`;
 }
 
+function formatMomentRange(start, end, separator = " - ") {
+  const first = formatTime(start);
+  const last = formatTime(end);
+  if (end > start && first === last) {
+    const precise = value => `${formatTime(value)}.${String(Math.floor((value % 1) * 1000 + 0.000001)).padStart(3, "0")}`;
+    return `${precise(start)}${separator}${precise(end)}`;
+  }
+  return `${first}${separator}${last}`;
+}
+
 function getValue(object, keys, fallback = null) {
   if (!object || typeof object !== "object") {
     return fallback;
@@ -308,7 +318,8 @@ async function apiRequest(path, options = {}) {
 async function getPlaybackUrl(videoId) {
   const id = encodeURIComponent(videoId);
 
-  if (state.sessionMode !== "public") {
+  const isPublicSample = state.samples.some(sample => String(getValue(sample, ["video_id", "id"])) === String(videoId));
+  if (state.sessionMode !== "public" || isPublicSample) {
     return `${API_BASE}/videos/${id}/stream`;
   }
 
@@ -1547,7 +1558,7 @@ function renderResults(results) {
 
     card.setAttribute(
       "aria-label",
-      `Play matching moment ${index + 1}, ${formatTime(start)} to ${formatTime(end)}`
+      `Play matching moment ${index + 1}, ${formatMomentRange(start, end, " to ")}`
     );
 
     const number = createElement(
@@ -1573,7 +1584,7 @@ function renderResults(results) {
       createElement(
         "span",
         "result-time",
-        `${formatTime(start)} - ${formatTime(end)}`
+        formatMomentRange(start, end)
       ),
       createElement(
         "span",
