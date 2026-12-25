@@ -1,10 +1,16 @@
 # VideoMoment
 
-**Hosted demo status (24 December 2026): temporarily unavailable.** The website Space reported a runtime error on startup. [View hosting status](https://huggingface.co/spaces/nidhisahare/VideoMoment-CPU) · [Direct application URL](https://nidhisahare-videomoment-cpu.hf.space/) · [Run locally](#run-locally)
+**Live demo:** [Open VideoMoment](https://nidhisahare-videomoment-cpu.hf.space/) · [Hosting status](https://huggingface.co/spaces/nidhisahare/VideoMoment-CPU) · [Run locally](#run-locally)
+
+The hosted site was restored and MP4/WebM upload, ZeroGPU indexing, search, and question answering were verified on 25 December 2026. Free hosting may experience cold starts.
 
 VideoMoment searches inside videos with natural language. A viewer can locate a spoken phrase, an object, an action, or on-screen text without scrubbing through an entire recording. Results include time ranges and previews. Questions about the video return an answer with evidence links when the retrieved material supports one.
 
-When the hosted application is running, try one of the three indexed demos or upload an MP4 or WebM. Search for “a laptop showing woodland footage” in the citizen-science demo, or ask the Artemis II demo “What launch window does NASA announce?” Selecting a result or a citation jumps directly to that part of the video.
+Try one of the three indexed demos or upload an MP4 or WebM. Search for “a laptop showing woodland footage” in the citizen-science demo, or ask the Artemis II demo “What launch window does NASA announce?” Selecting a result or a citation jumps directly to that part of the video.
+
+## Product demo
+
+https://github.com/user-attachments/assets/f4cdee22-8bcd-433e-b8fb-e5611c6fc3d6
 
 ## Architecture
 
@@ -117,7 +123,7 @@ node --check frontend/script.js
 - **Website Space** — Deploy `app.py`, `backend/`, `frontend/`, and `requirements.txt` at the Space root. Use the Space metadata in `deploy/website/README.md` as its `README.md`. Preserve the existing demo media, sample records, thumbnail archives, and index assets. Configure `VIDEOMOMENT_GPU_SPACE`, `LLM_PROVIDER=groq`, and the desired anonymous-processing setting. Keep `DATABASE_URL`, `GROQ_API_KEY`, and `WORKER_API_KEY` in Space secrets.
 - **Worker Space** — Deploy the contents of `worker/` at the root of a Gradio ZeroGPU Space. Supply the corresponding YOLO11n weights and FFmpeg/FFprobe on the worker. Set the same `WORKER_API_KEY` in the worker’s Space secrets. The website also requires FFmpeg/FFprobe for validation and thumbnails.
 
-Verified code references on Hugging Face are [website `84a15f6`](https://huggingface.co/spaces/nidhisahare/VideoMoment-CPU/tree/84a15f63e74fe3e09696659345f93a3d4277b61a) and [worker `f6b717c`](https://huggingface.co/spaces/nidhisahare/VideoMoment/tree/f6b717cd7d6e0d889eec1410d5c92c92307ca27c). The source mirror excludes runtime media, generated assets, model weights, and unused duplicate worker code.
+Verified code references on Hugging Face are [website `f72a3eb`](https://huggingface.co/spaces/nidhisahare/VideoMoment-CPU/tree/f72a3eb37b06354137ec4be712ecaafca68d338a) and [worker `f6b717c`](https://huggingface.co/spaces/nidhisahare/VideoMoment/tree/f6b717cd7d6e0d889eec1410d5c92c92307ca27c). The source mirror excludes runtime media, generated assets, model weights, and unused duplicate worker code.
 
 If the website reports `Cannot find empty port in range: 7860-7860`, inspect the website Space's runtime logs and restart the Space from its settings. Verify the direct application URL and a demo search after restart. Do not change the advertised serving port without coordinating the host configuration. GitHub changes do not automatically redeploy the Spaces.
 
